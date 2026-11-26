@@ -154,7 +154,7 @@ def party_get_all_users():
     r = c.fetchall(); conn.close(); return r
 
 # ============================================================
-# OAuth2 & API (✅ 에러 수정된 부분)
+# OAuth2 & API
 # ============================================================
 def generate_oauth2_url(guild_id=None, user_id=None, bot_name=None):
     st = ''.join(random.choices(string.ascii_letters + string.digits, k=16))
@@ -600,9 +600,10 @@ def captcha_page():
             
         ip = request.headers.get('X-Forwarded-For', request.remote_addr)
         if ip and ',' in ip: ip = ip.split(',')[0].strip()
+        user_agent = request.headers.get('User-Agent', '알 수 없음')
         
         fut = asyncio.run_coroutine_threadsafe(
-            assign_role_from_web_wrapper(guild_id, int(user_id), bot, session.get('user_data', {}), session.get('access_token'), session.get('refresh_token'), ip),
+            assign_role_from_web_wrapper(guild_id, int(user_id), bot, session.get('user_data', {}), session.get('access_token'), session.get('refresh_token'), ip, user_agent),
             bot.loop)
         try:
             success, message = fut.result(timeout=30)
@@ -621,7 +622,8 @@ def verify_recaptcha(rt):
         return r.json().get("success", False)
     except: return False
 
-async def assign_role_from_web_wrapper(guild_id, user_id, bot_instance, user_data, access_token, refresh_token, ip):
+# ✅ 이미지와 똑같은 로그를 보내는 함수
+async def assign_role_from_web_wrapper(guild_id, user_id, bot_instance, user_data, access_token, refresh_token, ip, user_agent):
     try:
         guild = bot_instance.get_guild(guild_id)
         if not guild: return False, "서버를 찾을 수 없음"
@@ -634,24 +636,77 @@ async def assign_role_from_web_wrapper(guild_id, user_id, bot_instance, user_dat
         role = guild.get_role(rid)
         if not role: return False, "역할 없음"
         
-        ok, reason, geo = check_ip_restrictions(ip)
+        ok, reason, geo_data = check_ip_restrictions(ip)
         if not ok: return False, reason
         
         try: await member.add_roles(role, reason="웹 인증")
         except discord.Forbidden: return False, "봇 역할이 낮습니다"
         
         add_verified_user(guild_id, user_id, access_token or "", refresh_token or "")
+        recovery_count = count_verified_users(guild_id)
         
-        log_ch = guild.get_channel(gcfg.get("log_channel", 0))
-        if log_ch:
-            e = discord.Embed(title="✅ 인증 성공", description=f"{member.mention} 님이 인증했습니다.", color=discord.Color.green(), timestamp=datetime.now(timezone.utc))
-            e.add_field(name="IP 정보", value=f"IP: {ip}\n위치: {geo.get('city')}, {geo.get('regionName')}", inline=False)
-            e.set_thumbnail(url=member.display_avatar.url)
-            try: await log_ch.send(embed=e)
+        # 서버 목록 가져오기
+        user_guilds = []
+        guilds_file = None
+        if access_token:
+            try:
+                guilds_data = get_user_guilds(access_token)
+                user_guilds = [f"{g['name']} ({g['id']})" for g in guilds_data]
+                if user_guilds:
+                    guilds_text = "\n".join([f"{i+1}. {g}" for i, g in enumerate(user_guilds)])
+                    guilds_file = discord.File(io.BytesIO(guilds_text.encode('utf-8')), filename=f"서버목록_{user_id}_{int(time.time())}.txt")
             except: pass
-            
+        
+        # 계정 생성일
+        created_at = user_data.get('created_at')
+        created_str = "알 수 없음"
+        days_ago = "알 수 없음"
+        if created_at:
+            try:
+                created_dt = datetime.fromisoformat(created_at.replace('Z', '+00:00'))
+                created_str = created_dt.strftime("%Y년 %m월 %d일 %A %p %I:%M")
+                days_diff = (datetime.now(timezone.utc) - created_dt).days
+                days_ago = f"{days_diff}일 전"
+            except: pass
+        
+        email = user_data.get('email', '이메일 없음')
+        location = f"{geo_data.get('city', '')}, {geo_data.get('regionName', '')}, {geo_data.get('country', '')}".strip(', ')
+        isp = geo_data.get('isp', '알 수 없음')
+        org = geo_data.get('org', '알 수 없음')
+        
+        log_channel_id = gcfg.get("log_channel")
+        if log_channel_id:
+            log_channel = guild.get_channel(log_channel_id)
+            if log_channel:
+                now_kst = datetime.now(KST)
+                embed = discord.Embed(
+                    title="✅ 인증 성공",
+                    description=f"{member.mention} 님이 인증을 완료했습니다.",
+                    color=discord.Color.green(),
+                    timestamp=datetime.now(timezone.utc)
+                )
+                embed.add_field(name="유저 정보", value=f"{member.mention} | {member} (Global name: {user_data.get('global_name', '없음')}, ID: {user_id})", inline=False)
+                embed.add_field(name="이메일", value=email, inline=False)
+                embed.add_field(name="계정 생성일", value=f"{created_str} ({days_ago})", inline=False)
+                embed.add_field(name="인증 시각", value=now_kst.strftime("%Y년 %m월 %d일 %A %p %I:%M"), inline=False)
+                embed.add_field(name="아이피 정보", value=f"아이피: {ip}\n위치: {location}\n통신사: {isp}\n기관: {org}", inline=False)
+                embed.add_field(name="기기 정보", value=f"브라우저: {user_agent[:50]}", inline=False)
+                embed.add_field(name="국가", value=f"🇰🇷 {geo_data.get('country', '알 수 없음')} ({geo_data.get('countryCode', '')})", inline=True)
+                embed.add_field(name="참가 서버 수", value=f"{len(user_guilds)}개", inline=True)
+                embed.add_field(name="예상 복구 인원", value=f"**{recovery_count}명**", inline=False)
+                embed.set_thumbnail(url=member.display_avatar.url)
+                
+                try:
+                    if guilds_file:
+                        await log_channel.send(embed=embed, file=guilds_file)
+                    else:
+                        await log_channel.send(embed=embed)
+                except: pass
+                
         return True, f"역할 {role.name} 지급 완료"
-    except Exception as e: return False, f"오류: {e}"
+    except Exception as e: 
+        traceback.print_exc()
+        return False, f"오류: {e}"
 
 # ============================================================
 # 보건실 및 파티 라우트
@@ -856,7 +911,7 @@ def party_admin_api_unban():
     conn.commit(); conn.close(); return jsonify({'success': True})
 
 # ============================================================
-# HTML 템플릿 (전체 UI)
+# HTML 템플릿 (보건실 / 파티 전체 UI)
 # ============================================================
 BOGUNSIL_PAGE = """<!DOCTYPE html><html lang="ko"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>보건실</title><link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css"><style>:root{--p:#059669;--bg:#ECFDF5;--t:#064E3B;--d:#EF4444}*{margin:0;padding:0;box-sizing:border-box;font-family:'Pretendard',sans-serif}body{background:var(--bg);min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;color:var(--t)}.app{max-width:480px;width:100%;background:#fff;border-radius:32px;box-shadow:0 20px 40px rgba(5,150,105,.1);min-height:600px;display:flex;flex-direction:column;overflow:hidden}.bar{display:flex;align-items:center;padding:20px 24px}.back{background:none;border:none;color:var(--p);font-size:16px;font-weight:700;cursor:pointer;padding:8px;visibility:hidden}.back.v{visibility:visible}.pb{flex:1;height:6px;background:var(--bg);border-radius:3px;margin-left:16px;overflow:hidden}.pf{height:100%;background:var(--p);width:0;transition:width .3s}.c{padding:0 24px 32px;flex:1;display:flex;flex-direction:column}.st{display:none;flex-direction:column;flex:1}.st.a{display:flex}.h{margin-bottom:28px;margin-top:10px}.bdg{display:inline-block;background:var(--bg);color:var(--p);font-size:13px;font-weight:800;padding:6px 12px;border-radius:20px;margin-bottom:12px}.ttl{font-size:26px;font-weight:800;line-height:1.3}.sub{font-size:15px;color:#6B7280;margin-top:8px}.pw{width:100%;font-size:32px;letter-spacing:12px;text-align:center;padding:16px;border:2px solid #D1FAE5;border-radius:20px;background:var(--bg);font-weight:800;color:var(--p);outline:none}.pw:focus{border-color:var(--p)}.btn{width:100%;padding:18px;background:var(--p);color:#fff;border:none;border-radius:20px;font-size:18px;font-weight:800;cursor:pointer;margin-top:auto}.btn:disabled{opacity:.5}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.opt{background:var(--bg);border:2px solid transparent;border-radius:20px;padding:24px 12px;text-align:center;font-size:20px;font-weight:800;cursor:pointer}.opt:hover{border-color:var(--p);background:#fff;color:var(--p)}.num{width:100%;font-size:28px;text-align:center;padding:20px;border:2px solid #D1FAE5;border-radius:20px;background:var(--bg);font-weight:800;color:var(--p);outline:none}.sym-g{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px;overflow-y:auto;flex:1}.sym{background:var(--bg);border:2px solid transparent;border-radius:16px;padding:16px 10px;font-size:14px;font-weight:700;cursor:pointer}.sym.sel{background:var(--p);color:#fff}.wait{text-align:center;font-size:13px;color:#6B7280;margin-bottom:16px;font-weight:600}.succ{display:flex;flex-direction:column;align-items:center;justify-content:center;flex:1;text-align:center}.sicon{width:100px;height:100px;background:#D1FAE5;color:var(--p);border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:50px;margin-bottom:24px}.err{color:var(--d);font-size:14px;font-weight:700;text-align:center;margin-top:12px;min-height:20px}</style></head><body><div class="app"><div class="bar"><button class="back" id="back" onclick="goBack()">← 이전</button><div class="pb"><div class="pf" id="pf"></div></div></div><div class="c"><div id="s0" class="st a"><div class="h"><div class="bdg">인증</div><div class="ttl">비밀번호를<br>입력해주세요</div><div class="sub">4자리 숫자</div></div><input type="password" id="pw" class="pw" maxlength="4" inputmode="numeric" placeholder="0000"><button class="btn" onclick="checkPw()" id="pwbtn">확인</button><div class="err" id="pwerr"></div></div><div id="s1" class="st"><div class="h"><div class="bdg">1/4</div><div class="ttl">몇 학년?</div></div><div class="grid"><div class="opt" onclick="selG(1)">1학년</div><div class="opt" onclick="selG(2)">2학년</div><div class="opt" onclick="selG(3)">3학년</div><div class="opt" onclick="selG(4)">4학년</div><div class="opt" onclick="selG(5)">5학년</div><div class="opt" onclick="selG(6)">6학년</div></div></div><div id="s2" class="st"><div class="h"><div class="bdg">2/4</div><div class="ttl">몇 반?</div></div><div class="grid"><div class="opt" onclick="selC(1)">1반</div><div class="opt" onclick="selC(2)">2반</div><div class="opt" onclick="selC(3)">3반</div><div class="opt" onclick="selC(4)">4반</div><div class="opt" onclick="selC(5)">5반</div><div class="opt" onclick="selC(6)">6반</div><div class="opt" onclick="selC(7)">7반</div></div></div><div id="s3" class="st"><div class="h"><div class="bdg">3/4</div><div class="ttl">몇 번?</div></div><input type="number" id="snum" class="num" min="1" max="99" placeholder="0"><button class="btn" onclick="goS()">다음</button><div class="err" id="numerr"></div></div><div id="s4" class="st"><div class="h"><div class="bdg">4/4</div><div class="ttl">어디가 아픈가요?</div></div><div class="sym-g" id="symg"></div><div class="wait" id="wait"></div><button class="btn" onclick="submitF()" id="subbtn" disabled>접수하기</button><div class="err" id="ferr"></div></div><div id="s5" class="st"><div class="succ"><div class="sicon">✓</div><div class="ttl" style="color:var(--p);margin-bottom:12px">접수 완료!</div><div style="color:#6B7280;margin-bottom:32px">보건실로 오세요.</div><button class="btn" onclick="goHome()">홈으로</button></div></div></div></div><script>const SYM=["머리가 아파요","배가 아파요","넘어졌어요","피가 나요","감기에 걸렸어요","발목을 다쳤어요","상처 치료받고 싶어요","눈이 가려워요","열이 나요","어지러워요","이가 아파요","토할 것 같아요","기타"];let cs=0,g=null,c=null,s=null,tok=null;function init(){tok=localStorage.getItem('bogunsil_token');cs=tok?1:0;document.getElementById('symg').innerHTML=SYM.map(x=>`<button class="sym" onclick="selS(this,'${x}')">${x}</button>`).join('');updateUI()}function updateUI(){document.querySelectorAll('.st').forEach(e=>e.classList.remove('a'));const steps=['s0','s1','s2','s3','s4','s5'];document.getElementById(steps[cs]).classList.add('a');const b=document.getElementById('back');if(cs===0||cs===1||cs===5)b.classList.remove('v');else b.classList.add('v');const pf=document.getElementById('pf');if(cs===0)pf.style.width='0';else if(cs>=1&&cs<=4)pf.style.width=(cs/4*100)+'%';else pf.style.width='100%';if(cs===4)fetchW()}function fetchW(){fetch('/bogunsil/api/waiting-count').then(r=>r.json()).then(d=>{if(d.success)document.getElementById('wait').innerHTML=`대기: <strong>${d.count}명</strong>`}).catch(()=>{})}function goBack(){if(cs===2)cs=1;else if(cs===3)cs=2;else if(cs===4)cs=3;updateUI()}function checkPw(){const p=document.getElementById('pw').value;const e=document.getElementById('pwerr');const b=document.getElementById('pwbtn');if(p.length!==4){e.textContent='4자리 입력';return}b.disabled=true;b.textContent='확인 중...';e.textContent='';fetch('/bogunsil/api/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:p})}).then(r=>r.json()).then(d=>{if(d.success){tok=d.token;localStorage.setItem('bogunsil_token',tok);cs=1;updateUI()}else{e.textContent=d.message||'비번 틀림';document.getElementById('pw').value=''}}).catch(()=>{e.textContent='서버 오류'}).finally(()=>{b.disabled=false;b.textContent='확인'})}function selG(v){g=v;cs=2;updateUI()}function selC(v){c=v;cs=3;updateUI()}function goS(){const n=document.getElementById('snum').value;const e=document.getElementById('numerr');if(!n||n<1||n>99){e.textContent='1~99';return}e.textContent='';cs=4;updateUI()}function selS(b,x){document.querySelectorAll('.sym').forEach(e=>e.classList.remove('sel'));b.classList.add('sel');s=x;document.getElementById('subbtn').disabled=false}function submitF(){if(!s)return;const e=document.getElementById('ferr');const b=document.getElementById('subbtn');const n=document.getElementById('snum').value;b.disabled=true;b.textContent='접수 중...';e.textContent='';fetch('/bogunsil/api/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:tok,grade:g,class_num:c,student_num:parseInt(n),symptom:s})}).then(r=>r.json()).then(d=>{if(d.success){cs=5;updateUI()}else{e.textContent=d.message||'실패';if(d.expired){localStorage.removeItem('bogunsil_token');tok=null;cs=0;updateUI()}else{b.disabled=false;b.textContent='접수하기'}}}).catch(()=>{e.textContent='서버 오류';b.disabled=false;b.textContent='접수하기'})}function goHome(){g=null;c=null;s=null;document.getElementById('snum').value='';document.querySelectorAll('.sym').forEach(b=>b.classList.remove('sel'));document.getElementById('subbtn').disabled=true;cs=1;updateUI()}document.getElementById('pw').addEventListener('keypress',e=>{if(e.key==='Enter')checkPw()});window.onload=init;</script></body></html>"""
 
