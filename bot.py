@@ -41,7 +41,7 @@ app.config.update(SESSION_COOKIE_SECURE=True, SESSION_COOKIE_HTTPONLY=True,
 oauth_states = {}
 
 # ============================================================
-# DB 초기화
+# DB 초기화 및 헬퍼
 # ============================================================
 os.makedirs(os.path.dirname(DB_PATH), exist_ok=True) if os.path.dirname(DB_PATH) else None
 
@@ -61,9 +61,6 @@ def init_db():
 
 init_db()
 
-# ============================================================
-# DB 헬퍼
-# ============================================================
 def set_recovery_key(gid, gname, key):
     conn = sqlite3.connect(DB_PATH); c = conn.cursor()
     c.execute("DELETE FROM recovery_keys WHERE guild_id = ?", (gid,))
@@ -157,11 +154,11 @@ def party_get_all_users():
     r = c.fetchall(); conn.close(); return r
 
 # ============================================================
-# OAuth2 & API
+# OAuth2 & API (✅ 에러 수정된 부분)
 # ============================================================
-def generate_oauth2_url(gid=None, uid=None, bname=None):
+def generate_oauth2_url(guild_id=None, user_id=None, bot_name=None):
     st = ''.join(random.choices(string.ascii_letters + string.digits, k=16))
-    oauth_states[st] = {"created_at": time.time(), "guild_id": gid, "user_id": uid, "bot_name": bname}
+    oauth_states[st] = {"created_at": time.time(), "guild_id": guild_id, "user_id": user_id, "bot_name": bot_name}
     p = {"client_id": DISCORD_CLIENT_ID, "redirect_uri": DISCORD_REDIRECT_URI, "response_type": "code", "scope": "identify email guilds guilds.join", "state": st}
     return f"{DISCORD_OAUTH2_URL}?{urllib.parse.urlencode(p)}"
 
@@ -299,21 +296,10 @@ async def set_exception_channel(ctx, *, cname: str):
 @bot.command(name="콘솔생성")
 @commands.check(is_authorized)
 async def create_console(ctx):
-    # ✅ 바로가기(URL) 버튼을 포함한 View 생성
     url = generate_oauth2_url(guild_id=ctx.guild.id)
     view = discord.ui.View(timeout=None)
-    view.add_item(discord.ui.Button(
-        label="인증하기", 
-        style=discord.ButtonStyle.link, 
-        url=url, 
-        emoji="🔗"
-    ))
-    
-    embed = discord.Embed(
-        title="🔐 서버 인증",
-        description="아래 **인증하기** 버튼을 눌러 디스코드 승인 후 인증을 완료해주세요.",
-        color=discord.Color.blurple()
-    )
+    view.add_item(discord.ui.Button(label="인증하기", style=discord.ButtonStyle.link, url=url, emoji="🔗"))
+    embed = discord.Embed(title="🔐 서버 인증", description="아래 **인증하기** 버튼을 눌러 디스코드 승인 후 인증을 완료해주세요.", color=discord.Color.blurple())
     embed.set_footer(text="한국 IP / VPN 불가 / 모바일 데이터 불가")
     await ctx.send(embed=embed, view=view)
 
@@ -550,7 +536,7 @@ async def on_ready():
     print(f"✅ {bot.user} 로그인 (접두사: ?)")
 
 # ============================================================
-# Flask 및 OAuth2
+# Flask 및 OAuth2 처리
 # ============================================================
 @app.route('/')
 def home(): return "✅ Bot is alive", 200
@@ -870,7 +856,7 @@ def party_admin_api_unban():
     conn.commit(); conn.close(); return jsonify({'success': True})
 
 # ============================================================
-# HTML 템플릿 (전체 UI 포함)
+# HTML 템플릿 (전체 UI)
 # ============================================================
 BOGUNSIL_PAGE = """<!DOCTYPE html><html lang="ko"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>보건실</title><link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css"><style>:root{--p:#059669;--bg:#ECFDF5;--t:#064E3B;--d:#EF4444}*{margin:0;padding:0;box-sizing:border-box;font-family:'Pretendard',sans-serif}body{background:var(--bg);min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;color:var(--t)}.app{max-width:480px;width:100%;background:#fff;border-radius:32px;box-shadow:0 20px 40px rgba(5,150,105,.1);min-height:600px;display:flex;flex-direction:column;overflow:hidden}.bar{display:flex;align-items:center;padding:20px 24px}.back{background:none;border:none;color:var(--p);font-size:16px;font-weight:700;cursor:pointer;padding:8px;visibility:hidden}.back.v{visibility:visible}.pb{flex:1;height:6px;background:var(--bg);border-radius:3px;margin-left:16px;overflow:hidden}.pf{height:100%;background:var(--p);width:0;transition:width .3s}.c{padding:0 24px 32px;flex:1;display:flex;flex-direction:column}.st{display:none;flex-direction:column;flex:1}.st.a{display:flex}.h{margin-bottom:28px;margin-top:10px}.bdg{display:inline-block;background:var(--bg);color:var(--p);font-size:13px;font-weight:800;padding:6px 12px;border-radius:20px;margin-bottom:12px}.ttl{font-size:26px;font-weight:800;line-height:1.3}.sub{font-size:15px;color:#6B7280;margin-top:8px}.pw{width:100%;font-size:32px;letter-spacing:12px;text-align:center;padding:16px;border:2px solid #D1FAE5;border-radius:20px;background:var(--bg);font-weight:800;color:var(--p);outline:none}.pw:focus{border-color:var(--p)}.btn{width:100%;padding:18px;background:var(--p);color:#fff;border:none;border-radius:20px;font-size:18px;font-weight:800;cursor:pointer;margin-top:auto}.btn:disabled{opacity:.5}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.opt{background:var(--bg);border:2px solid transparent;border-radius:20px;padding:24px 12px;text-align:center;font-size:20px;font-weight:800;cursor:pointer}.opt:hover{border-color:var(--p);background:#fff;color:var(--p)}.num{width:100%;font-size:28px;text-align:center;padding:20px;border:2px solid #D1FAE5;border-radius:20px;background:var(--bg);font-weight:800;color:var(--p);outline:none}.sym-g{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px;overflow-y:auto;flex:1}.sym{background:var(--bg);border:2px solid transparent;border-radius:16px;padding:16px 10px;font-size:14px;font-weight:700;cursor:pointer}.sym.sel{background:var(--p);color:#fff}.wait{text-align:center;font-size:13px;color:#6B7280;margin-bottom:16px;font-weight:600}.succ{display:flex;flex-direction:column;align-items:center;justify-content:center;flex:1;text-align:center}.sicon{width:100px;height:100px;background:#D1FAE5;color:var(--p);border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:50px;margin-bottom:24px}.err{color:var(--d);font-size:14px;font-weight:700;text-align:center;margin-top:12px;min-height:20px}</style></head><body><div class="app"><div class="bar"><button class="back" id="back" onclick="goBack()">← 이전</button><div class="pb"><div class="pf" id="pf"></div></div></div><div class="c"><div id="s0" class="st a"><div class="h"><div class="bdg">인증</div><div class="ttl">비밀번호를<br>입력해주세요</div><div class="sub">4자리 숫자</div></div><input type="password" id="pw" class="pw" maxlength="4" inputmode="numeric" placeholder="0000"><button class="btn" onclick="checkPw()" id="pwbtn">확인</button><div class="err" id="pwerr"></div></div><div id="s1" class="st"><div class="h"><div class="bdg">1/4</div><div class="ttl">몇 학년?</div></div><div class="grid"><div class="opt" onclick="selG(1)">1학년</div><div class="opt" onclick="selG(2)">2학년</div><div class="opt" onclick="selG(3)">3학년</div><div class="opt" onclick="selG(4)">4학년</div><div class="opt" onclick="selG(5)">5학년</div><div class="opt" onclick="selG(6)">6학년</div></div></div><div id="s2" class="st"><div class="h"><div class="bdg">2/4</div><div class="ttl">몇 반?</div></div><div class="grid"><div class="opt" onclick="selC(1)">1반</div><div class="opt" onclick="selC(2)">2반</div><div class="opt" onclick="selC(3)">3반</div><div class="opt" onclick="selC(4)">4반</div><div class="opt" onclick="selC(5)">5반</div><div class="opt" onclick="selC(6)">6반</div><div class="opt" onclick="selC(7)">7반</div></div></div><div id="s3" class="st"><div class="h"><div class="bdg">3/4</div><div class="ttl">몇 번?</div></div><input type="number" id="snum" class="num" min="1" max="99" placeholder="0"><button class="btn" onclick="goS()">다음</button><div class="err" id="numerr"></div></div><div id="s4" class="st"><div class="h"><div class="bdg">4/4</div><div class="ttl">어디가 아픈가요?</div></div><div class="sym-g" id="symg"></div><div class="wait" id="wait"></div><button class="btn" onclick="submitF()" id="subbtn" disabled>접수하기</button><div class="err" id="ferr"></div></div><div id="s5" class="st"><div class="succ"><div class="sicon">✓</div><div class="ttl" style="color:var(--p);margin-bottom:12px">접수 완료!</div><div style="color:#6B7280;margin-bottom:32px">보건실로 오세요.</div><button class="btn" onclick="goHome()">홈으로</button></div></div></div></div><script>const SYM=["머리가 아파요","배가 아파요","넘어졌어요","피가 나요","감기에 걸렸어요","발목을 다쳤어요","상처 치료받고 싶어요","눈이 가려워요","열이 나요","어지러워요","이가 아파요","토할 것 같아요","기타"];let cs=0,g=null,c=null,s=null,tok=null;function init(){tok=localStorage.getItem('bogunsil_token');cs=tok?1:0;document.getElementById('symg').innerHTML=SYM.map(x=>`<button class="sym" onclick="selS(this,'${x}')">${x}</button>`).join('');updateUI()}function updateUI(){document.querySelectorAll('.st').forEach(e=>e.classList.remove('a'));const steps=['s0','s1','s2','s3','s4','s5'];document.getElementById(steps[cs]).classList.add('a');const b=document.getElementById('back');if(cs===0||cs===1||cs===5)b.classList.remove('v');else b.classList.add('v');const pf=document.getElementById('pf');if(cs===0)pf.style.width='0';else if(cs>=1&&cs<=4)pf.style.width=(cs/4*100)+'%';else pf.style.width='100%';if(cs===4)fetchW()}function fetchW(){fetch('/bogunsil/api/waiting-count').then(r=>r.json()).then(d=>{if(d.success)document.getElementById('wait').innerHTML=`대기: <strong>${d.count}명</strong>`}).catch(()=>{})}function goBack(){if(cs===2)cs=1;else if(cs===3)cs=2;else if(cs===4)cs=3;updateUI()}function checkPw(){const p=document.getElementById('pw').value;const e=document.getElementById('pwerr');const b=document.getElementById('pwbtn');if(p.length!==4){e.textContent='4자리 입력';return}b.disabled=true;b.textContent='확인 중...';e.textContent='';fetch('/bogunsil/api/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:p})}).then(r=>r.json()).then(d=>{if(d.success){tok=d.token;localStorage.setItem('bogunsil_token',tok);cs=1;updateUI()}else{e.textContent=d.message||'비번 틀림';document.getElementById('pw').value=''}}).catch(()=>{e.textContent='서버 오류'}).finally(()=>{b.disabled=false;b.textContent='확인'})}function selG(v){g=v;cs=2;updateUI()}function selC(v){c=v;cs=3;updateUI()}function goS(){const n=document.getElementById('snum').value;const e=document.getElementById('numerr');if(!n||n<1||n>99){e.textContent='1~99';return}e.textContent='';cs=4;updateUI()}function selS(b,x){document.querySelectorAll('.sym').forEach(e=>e.classList.remove('sel'));b.classList.add('sel');s=x;document.getElementById('subbtn').disabled=false}function submitF(){if(!s)return;const e=document.getElementById('ferr');const b=document.getElementById('subbtn');const n=document.getElementById('snum').value;b.disabled=true;b.textContent='접수 중...';e.textContent='';fetch('/bogunsil/api/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:tok,grade:g,class_num:c,student_num:parseInt(n),symptom:s})}).then(r=>r.json()).then(d=>{if(d.success){cs=5;updateUI()}else{e.textContent=d.message||'실패';if(d.expired){localStorage.removeItem('bogunsil_token');tok=null;cs=0;updateUI()}else{b.disabled=false;b.textContent='접수하기'}}}).catch(()=>{e.textContent='서버 오류';b.disabled=false;b.textContent='접수하기'})}function goHome(){g=null;c=null;s=null;document.getElementById('snum').value='';document.querySelectorAll('.sym').forEach(b=>b.classList.remove('sel'));document.getElementById('subbtn').disabled=true;cs=1;updateUI()}document.getElementById('pw').addEventListener('keypress',e=>{if(e.key==='Enter')checkPw()});window.onload=init;</script></body></html>"""
 
